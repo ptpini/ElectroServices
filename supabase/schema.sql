@@ -228,3 +228,25 @@ begin
     execute format('grant select, insert, update, delete on public.%I to authenticated', t);
   end loop;
 end $$;
+
+-- ---------- PLAN DE PAGOS de cada trabajo v1.7 ----------
+-- Fechas y montos en que el cliente va a pagar (ej. 50% el 15 dic y 50% el 30 dic).
+-- Lo cobrado (abonos de las ventas del trabajo) se descuenta de los pagos en orden de fecha.
+create table if not exists public.plan_pagos (
+  id           uuid primary key default gen_random_uuid(),
+  user_id      uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  proyecto_id  uuid not null references public.proyectos(id) on delete cascade,
+  fecha        date not null,
+  monto        numeric(14,0) not null check (monto > 0),
+  nota         text,
+  created_at   timestamptz not null default now()
+);
+
+create index if not exists idx_plan_proyecto on public.plan_pagos(proyecto_id);
+
+alter table public.plan_pagos enable row level security;
+drop policy if exists "solo_dueno" on public.plan_pagos;
+create policy "solo_dueno" on public.plan_pagos for all to authenticated
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+revoke all on public.plan_pagos from anon;
+grant select, insert, update, delete on public.plan_pagos to authenticated;

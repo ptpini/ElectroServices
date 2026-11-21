@@ -5,7 +5,7 @@ window.DB = (() => {
   'use strict';
   const TABLES = ['clientes', 'proveedores', 'proyectos', 'trabajadores', 'transacciones',
     'abonos', 'asistencias', 'pagos_trabajador', 'ajustes',
-    'personal_cuentas', 'personal_pagos', 'personal_ingresos'];
+    'personal_cuentas', 'personal_pagos', 'personal_ingresos', 'plan_pagos'];
   const demo = new URLSearchParams(location.search).has('demo');
   const CFG = window.APP_CONFIG || {};
   let sb = null;
@@ -17,7 +17,7 @@ window.DB = (() => {
     }));
 
   // ------------------------------------------------------------ DEMO
-  const LS = 'electroservices_demo_v4';
+  const LS = 'electroservices_demo_v5';
   const dLoad = () => { try { return JSON.parse(localStorage.getItem(LS)); } catch { return null; } };
   const dSave = d => localStorage.setItem(LS, JSON.stringify(d));
 
@@ -38,6 +38,7 @@ window.DB = (() => {
 
     const p1 = add('proyectos', { cliente_id: portugal.id, nombre: 'Mantención edificio', monto_cotizado: 910000, estado: 'activo', probabilidad: 'alta', fecha_cotizacion: ymd(-20), proxima_accion: 'Cobrar segundo abono', fecha_seguimiento: ymd(1) });
     const p2 = add('proyectos', { cliente_id: madeleine.id, nombre: 'Cambio de tablero casa', monto_cotizado: 650000, estado: 'cotizado', probabilidad: 'media', fecha_cotizacion: ymd(-4), proxima_accion: 'Llamar para confirmar', fecha_seguimiento: ymd(-1) });
+    const p3 = add('proyectos', { cliente_id: portugal.id, nombre: 'Conserjería modificar circuitos', monto_cotizado: 832000, estado: 'aceptado', probabilidad: 'alta', fecha_cotizacion: ymd(-22) });
     add('proyectos', { cliente_id: strindberg.id, nombre: 'Iluminación local comercial', monto_cotizado: 1200000, estado: 'cotizado', probabilidad: 'alta', fecha_cotizacion: ymd(-2), proxima_accion: 'Enviar cotización corregida', fecha_seguimiento: ymd(3) });
 
     const venta = (cli, desc, monto, fecha, proy, pago) => {
@@ -58,6 +59,11 @@ window.DB = (() => {
     venta(strindberg.id, 'Instalación luminarias', 357000, ymd(-14));
     venta(verrock.id, 'Visita técnica', 60000, ymd(-12), null, 60000);
     gasto(pm.id, 'Materiales Portugal 71', 210000, ymd(-16), 'Materiales', p1.id);
+    // Plan de pagos: 50% y 50% en dos fechas (el ejemplo de Arturo)
+    venta(portugal.id, 'Conserjería modificar circuitos', 832000, ymd(-5), p3.id);
+    add('plan_pagos', { proyecto_id: p3.id, fecha: ymd(25), monto: 416000, nota: '50% al iniciar' });
+    add('plan_pagos', { proyecto_id: p3.id, fecha: ymd(40), monto: 416000, nota: '50% al terminar' });
+    add('transacciones', { tipo: 'gasto', descripcion: 'Arriendo bodega', monto: 180000, fecha: ymd(-2), vencimiento: ymd(10), categoria: 'Otros', proveedor_id: null });
     gasto(sii.id, 'IVA septiembre', 690000, ymd(-34), 'Impuestos (SII)');
     gasto(null, 'Bencina', 35000, ymd(-3), 'Transporte y combustible', null, 35000);
 
@@ -137,8 +143,8 @@ window.DB = (() => {
 
   async function loadAll() {
     if (demo) return JSON.parse(JSON.stringify(dData()));
-    // Las tablas de Mis finanzas son opcionales: si aún no existen, la app sigue funcionando.
-    const opcional = t => t.startsWith('personal_');
+    // Las tablas de Mis finanzas y planes de pago son opcionales: si aún no existen, la app sigue funcionando.
+    const opcional = t => t.startsWith('personal_') || t === 'plan_pagos';
     const res = await Promise.all(TABLES.map(t => opcional(t) ? loadTable(t).catch(() => []) : loadTable(t)));
     return Object.fromEntries(TABLES.map((t, i) => [t, res[i]]));
   }
@@ -175,7 +181,7 @@ window.DB = (() => {
       if (t === 'trabajadores') { drop('asistencias', 'trabajador_id'); drop('pagos_trabajador', 'trabajador_id'); }
       if (t === 'clientes') { nullify('proyectos', 'cliente_id'); nullify('transacciones', 'cliente_id'); }
       if (t === 'proveedores') nullify('transacciones', 'proveedor_id');
-      if (t === 'proyectos') { nullify('transacciones', 'proyecto_id'); nullify('asistencias', 'proyecto_id'); }
+      if (t === 'proyectos') { nullify('transacciones', 'proyecto_id'); nullify('asistencias', 'proyecto_id'); drop('plan_pagos', 'proyecto_id'); }
       if (t === 'personal_cuentas') drop('personal_pagos', 'cuenta_id');
       dSave(d); return;
     }

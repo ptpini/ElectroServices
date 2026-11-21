@@ -137,6 +137,9 @@
     C.pcta = by(D.personal_cuentas || []);
     C.ppago = {};
     for (const p of D.personal_pagos || []) C.ppago[p.cuenta_id + '|' + String(p.mes).slice(0, 7)] = p;
+    C.plan = {};
+    for (const q of D.plan_pagos || []) (C.plan[q.proyecto_id] = C.plan[q.proyecto_id] || []).push(q);
+    for (const k in C.plan) C.plan[k].sort((a, b) => (a.fecha + (a.created_at || '')).localeCompare(b.fecha + (b.created_at || '')));
   }
   async function reload() { D = await DB.loadAll(); indexar(); }
   async function refresh() { await reload(); render(); }
@@ -188,6 +191,42 @@
     const gasto = sum(gastos, t => t.monto), mo = sum(as, a => a.valor);
     const base = vendido || num(p.monto_cotizado);
     return { ventas, gastos, as, vendido, cobrado, porCobrar: vendido - cobrado, gasto, mo, base, utilidad: base - gasto - mo };
+  }
+
+  // Plan de pagos: lo cobrado en el trabajo se descuenta de los pagos en orden de fecha.
+  function planDe(p) {
+    const cuotas = C.plan[p.id] || [];
+    if (!cuotas.length) return null;
+    const st = proyStats(p);
+    let rest = st.cobrado;
+    const items = cuotas.map((q, i) => {
+      const monto = num(q.monto), cobrado = Math.max(0, Math.min(monto, rest)); rest -= cobrado;
+      const pend = monto - cobrado;
+      return { q, n: i + 1, monto, cobrado, pend, fecha: q.fecha, pct: st.base ? Math.round(monto * 1000 / st.base) / 10 : 0,
+        estado: pend <= 0 ? 'pagada' : dias(q.fecha) < 0 ? 'vencida' : cobrado > 0 ? 'parcial' : 'pendiente' };
+    });
+    return { items, total: sum(items, x => x.monto), pend: sum(items, x => x.pend), base: st.base, st };
+  }
+
+  // Lo que se espera que entre y salga de caja, con fecha. Los trabajos con plan usan sus pagos, no el saldo de sus ventas.
+  function flujo() {
+    const ent = [], sal = [], sinFecha = { cobrar: 0, pagar: 0 };
+    const conPlan = new Set();
+    for (const p of D.proyectos) {
+      if (['cotizado', 'perdido'].includes(p.estado)) continue;
+      const pl = planDe(p); if (!pl) continue;
+      conPlan.add(p.id);
+      for (const it of pl.items) if (it.pend > 0) ent.push({ fecha: it.fecha, monto: it.pend, t: `${p.nombre} · pago ${it.n}`, s: nomCli(p.cliente_id), go: '#/negocio/' + p.id });
+      const resto = pl.st.porCobrar - pl.pend; if (resto > 0) sinFecha.cobrar += resto;
+    }
+    for (const t of D.transacciones) {
+      const sd = saldo(t); if (sd <= 0) continue;
+      if (t.tipo === 'venta' && t.proyecto_id && conPlan.has(t.proyecto_id)) continue;
+      if (t.vencimiento) (t.tipo === 'venta' ? ent : sal).push({ fecha: t.vencimiento, monto: sd, t: t.descripcion, s: contraparte(t), go: '#/trx/' + t.id });
+      else sinFecha[t.tipo === 'venta' ? 'cobrar' : 'pagar'] += sd;
+    }
+    sinFecha.pagar += deudaTrabajadores();
+    return { ent, sal, sinFecha };
   }
 
   function movimientos() {
@@ -324,7 +363,14 @@
       if (!t.vencimiento || saldo(t) <= 0 || dias(t.vencimiento) > 7) continue;
       agenda.push({ fecha: t.vencimiento, t: t.tipo === 'venta' ? `Cobrar ${clp(saldo(t))}` : `Pagar ${clp(saldo(t))}`, s: `${t.descripcion} · ${contraparte(t)}`, go: '#/trx/' + t.id });
     }
+    for (const p of D.proyectos) {
+      if (['cotizado', 'perdido'].includes(p.estado)) continue;
+      const pl = planDe(p); if (!pl) continue;
+      for (const it of pl.items) if (it.pend > 0 && dias(it.fecha) <= 7) agenda.push({ fecha: it.fecha, t: `Cobrar ${clp(it.pend)} (pago ${it.n})`, s: `${p.nombre} · ${nomCli(p.cliente_id)}`, go: '#/negocio/' + p.id });
+    }
     agenda.sort((a, b) => a.fecha.localeCompare(b.fecha));
+    const fl = flujo(), en30 = x => dias(x.fecha) <= 30;
+    const ent30 = sum(fl.ent.filter(en30), x => x.monto), sal30 = sum(fl.sal.filter(en30), x => x.monto);
 
     const body = `
       <section class="hero" data-go="#/movimientos">
@@ -339,6 +385,8 @@
         <button class="tile" data-go="#/negocios/trabajos"><small>Proyectos en curso</small><b>${trabajos.length}</b><span>${clp(sum(trabajos, p => p.monto_cotizado))}</span></button>
         <button class="tile" data-go="#/negocios/cotizado"><small>Cotizaciones pendientes</small><b>${cotiz.length}</b><span>${clp(sum(cotiz, p => p.monto_cotizado))}</span></button>
       </div>
+      <button class="card flujo-link" data-go="#/flujo"><span class="ico when">${I.cal}</span>
+        <div class="grow"><small>Flujo de caja · próximos 30 días</small><p class="t">Entra <span class="pos">${clp(ent30)}</span> · Sale <span class="neg">${clp(sal30)}</span></p></div>${I.chev}</button>
       ${ivaMes > 0 ? `<section class="iva-card"><div class="grow"><small>IVA de ventas de ${esc(MESES_L[new Date().getMonth()])}</small><b>${clp(ivaMes)}</b></div><span>${ventasIvaMes.length} ${ventasIvaMes.length === 1 ? 'venta' : 'ventas'} con IVA · por pagar al SII</span></section>` : ''}
       ${mfR.total ? `<button class="card mf-link" data-go="#/mf"><span class="ico mf">${I.wallet}</span>
           <div class="grow"><small>Mis finanzas · ${esc(MESES_L[new Date().getMonth()])}</small><p class="t">${mfR.falta > 0 ? `Faltan ${clp(mfR.falta)} de ${clp(mfR.total)}` : `Todo pagado (${clp(mfR.total)})`}</p></div>${I.chev}</button>` : ''}
@@ -428,6 +476,7 @@
         ${stat('Mano de obra', clp(s.mo), 'neg')}${stat(sinVenta ? 'Utilidad estimada' : 'Utilidad', clp(s.utilidad), s.utilidad < 0 ? 'neg' : 'pos')}
       </div>
       ${sinVenta ? `<p class="note">Aún no hay ventas en este trabajo. Cuando lo acepten, registra la venta (y el anticipo si te pagaron) para llevar lo cobrado.</p>` : ''}
+      ${p.estado !== 'perdido' ? planHtml(p) : ''}
       <h2 class="sec">Ventas y cobros</h2>
       ${s.ventas.length ? `<div class="list">${s.ventas.map(t => trxRow(t)).join('')}</div>` : empty('Sin ventas registradas')}
       <h2 class="sec">Gastos del trabajo</h2>
@@ -441,6 +490,76 @@
         : `<button class="btn-ghost full" data-act="asistencia" data-proyecto="${p.id}">${I.cal} Registrar asistencia (pasa a Activo)</button>`}`;
     const pre = `data-proyecto="${p.id}" data-cliente="${p.cliente_id || ''}"`;
     return shell({ title: p.nombre, sub: nomCli(p.cliente_id), back: '#/negocios', right: `<button class="icon-btn" data-act="edit-negocio" data-id="${p.id}" aria-label="Editar">${I.edit}</button>`, body, bar: ventaGastoBar(pre) });
+  }
+
+  function estadoPagoTxt(it) {
+    if (it.estado === 'pagada') return '<span class="ok">Pagado</span>';
+    if (it.estado === 'vencida') return `<span class="neg">Atrasado${it.cobrado ? ' · falta ' + clp(it.pend) : ''}</span>`;
+    if (it.estado === 'parcial') return `<span class="pos">Abonó ${clp(it.cobrado)}</span> · falta ${clp(it.pend)}`;
+    return dias(it.fecha) < 7 ? esc(cuando(it.fecha)) : 'Pendiente';
+  }
+  const pctTxt = n => String(n).replace('.', ',') + '%';
+
+  function planHtml(p) {
+    const pl = planDe(p);
+    if (!pl) return `
+      <h2 class="sec">Plan de pagos</h2>
+      <section class="card plan-empty">
+        <p class="s">Anota cuándo te van a pagar (ej. 50% el 15 de diciembre y 50% el 30) para saber con qué dinero cuentas y en qué fechas.</p>
+        <button class="btn-sm" data-act="plan-crear" data-id="${p.id}">${I.cal} Crear plan de pagos</button>
+      </section>`;
+    const sig = pl.items.find(x => x.pend > 0);
+    const dif = pl.base - pl.total;
+    return `
+      <h2 class="sec">Plan de pagos</h2>
+      <section class="card plan-sum"><div class="grow"><small>Por cobrar según el plan</small><b class="${pl.pend ? 'pos' : 'ok'}">${pl.pend ? clp(pl.pend) : 'Todo cobrado'}</b></div>
+        <span class="muted">${pl.items.filter(x => x.pend <= 0).length} de ${pl.items.length} pagos</span></section>
+      <div class="list">${pl.items.map(it => `
+        <button class="list-item" data-act="plan-pago" data-id="${it.q.id}">
+          <span class="ico ${it.estado === 'pagada' ? 'ok' : it.estado === 'vencida' ? 'gasto' : 'when'}">${it.estado === 'pagada' ? I.check : I.cal}</span>
+          <div class="grow"><p class="t">Pago ${it.n}${it.pct ? ' · ' + pctTxt(it.pct) : ''}${it.q.nota ? ' · ' + esc(it.q.nota) : ''}</p>
+            <p class="s">${fdate(it.fecha)} · ${estadoPagoTxt(it)}</p></div>
+          <div class="amt-col"><p class="amt">${clp(it.monto)}</p>${sig && sig.q.id === it.q.id ? `<span class="btn-sm mini" data-act="plan-cobrar" data-id="${it.q.id}">Cobrar</span>` : ''}</div>
+        </button>`).join('')}</div>
+      ${p.estado === 'cotizado' ? '<p class="note">Es una cotización: este plan se suma al flujo de caja cuando el trabajo pase a Aceptado.</p>' : ''}
+      ${dif && pl.base ? `<p class="note">${dif > 0 ? `Faltan ${clp(dif)} por incluir en el plan (el trabajo es de ${clp(pl.base)}).` : `El plan suma ${clp(-dif)} más que el trabajo (${clp(pl.base)}).`}</p>` : ''}
+      <div class="plan-more"><button class="link-sm" data-act="plan-agregar" data-id="${p.id}">+ Agregar pago</button><button class="link-sm" data-act="plan-crear" data-id="${p.id}">Rehacer plan</button></div>`;
+  }
+
+  function vFlujo() {
+    const { ent, sal, sinFecha } = flujo();
+    const items = [...ent.map(x => ({ ...x, signo: 1 })), ...sal.map(x => ({ ...x, signo: -1 }))]
+      .sort((a, b) => a.fecha.localeCompare(b.fecha) || b.signo - a.signo);
+    const grupos = [];
+    for (const it of items) {
+      const key = dias(it.fecha) < 0 ? 'atraso' : it.fecha.slice(0, 7);
+      let g = grupos[grupos.length - 1];
+      if (!g || g.key !== key) grupos.push(g = { key, items: [] });
+      g.items.push(it);
+    }
+    let saldoProy = caja();
+    const fila = it => `
+      <button class="list-item" data-go="${it.go}">
+        <span class="ico ${it.signo > 0 ? 'venta' : 'gasto'}">${it.signo > 0 ? I.plus : I.minus}</span>
+        <div class="grow"><p class="t">${esc(it.t)}</p><p class="s">${fdate(it.fecha)} · ${esc(it.s)}</p></div>
+        <p class="amt ${it.signo > 0 ? 'pos' : 'neg'}">${it.signo > 0 ? '+' : '−'}${clp(it.monto)}</p></button>`;
+    const body = `
+      <section class="hero"><p class="label">Dinero disponible hoy</p><p class="hero-amt ${saldoProy < 0 ? 'neg' : ''}">${clp(saldoProy)}</p>
+        <p class="hint">Más lo que vas a cobrar y menos lo que vas a pagar, según los planes de pago y las fechas límite.</p></section>
+      ${grupos.length ? grupos.map(g => {
+        const e = sum(g.items.filter(x => x.signo > 0), x => x.monto), s2 = sum(g.items.filter(x => x.signo < 0), x => x.monto);
+        saldoProy += e - s2;
+        const tit = g.key === 'atraso' ? 'Atrasado' : (() => { const [y, m] = g.key.split('-'); return `${MESES_L[+m - 1][0].toUpperCase() + MESES_L[+m - 1].slice(1)} ${y}`; })();
+        return `<h2 class="sec flujo-h"><span>${tit}</span><small><span class="pos">+${clp(e)}</span> · <span class="neg">−${clp(s2)}</span></small></h2>
+          <div class="list">${g.items.map(fila).join('')}</div>
+          <p class="flujo-saldo">${g.key === 'atraso' ? 'Si se pone al día' : 'Al terminar el mes'}: <b class="${saldoProy < 0 ? 'neg' : ''}">${clp(saldoProy)}</b></p>`;
+      }).join('') : empty('Sin cobros ni pagos con fecha', 'Crea un plan de pagos en tus trabajos o agrega una fecha límite a las ventas y gastos pendientes.')}
+      ${sinFecha.cobrar || sinFecha.pagar ? `<h2 class="sec">Sin fecha</h2><p class="note">No se suman al cálculo de arriba.</p>
+        <div class="grid2">
+          <button class="tile" data-go="#/deudas/cobrar"><small>Por cobrar sin fecha</small><b class="pos">${clp(sinFecha.cobrar)}</b></button>
+          <button class="tile" data-go="#/deudas/pagar"><small>Por pagar sin fecha</small><b class="neg">${clp(sinFecha.pagar)}</b></button>
+        </div>` : ''}`;
+    return shell({ title: 'Flujo de caja', sub: EMPRESA, back: '#/', body });
   }
 
   function vDeudas(tab) {
@@ -1030,6 +1149,7 @@
       case 'personal': html = vPersonal(); break;
       case 'trabajador': html = vTrabajador(b); break;
       case 'movimientos': html = vMovimientos(b); break;
+      case 'flujo': html = vFlujo(); break;
       case 'ajustes': html = vAjustes(); break;
       case 'mf':
         html = b === 'cuentas' ? vMfCuentas() : b === 'cuenta' ? vMfCuenta(c) : b === 'ingresos' ? vMfIngresos(c) : vMfMes(b === 'mes' ? c : null);
@@ -1290,7 +1410,7 @@
         proyectoField(pre.proyecto_id),
         { name: 'estado', label: esV ? '¿Te pagaron?' : '¿Lo pagaste?', type: 'seg', value: pre.estado || 'pagado',
           options: esV ? [['pagado', 'Pagó todo'], ['parcial', 'Abonó'], ['deuda', 'Me debe']] : [['pagado', 'Pagado'], ['parcial', 'Abono'], ['deuda', 'Lo debo']] },
-        { name: 'abono', label: esV ? '¿Cuánto te abonó?' : '¿Cuánto abonaste?', type: 'money', required: true, showIf: v => v.estado === 'parcial' },
+        { name: 'abono', label: esV ? '¿Cuánto te abonó?' : '¿Cuánto abonaste?', type: 'money', required: true, value: pre.abono, showIf: v => v.estado === 'parcial' },
         { name: 'medio', label: 'Medio de pago', type: 'seg', options: MEDIOS, value: 'Transferencia', showIf: v => v.estado !== 'deuda' },
         { name: 'vencimiento', label: 'Fecha límite de pago (opcional)', type: 'date', showIf: v => v.estado !== 'pagado' },
         { name: 'fecha', label: 'Fecha', type: 'date', value: hoy(), required: true },
@@ -1390,6 +1510,119 @@
       },
     });
     if (r) { await refresh(); toast('Abono guardado', 'ok'); }
+  }
+
+  // ---------- plan de pagos
+  const pctNum = x => { const n = parseFloat(String(x || '').replace(',', '.')); return isFinite(n) ? n : null; };
+  function repartir(v) {
+    const n = +v.n || 1, total = num(v.total);
+    const ps = Array.from({ length: n }, (_, i) => pctNum(v['p' + (i + 1)]));
+    const fijo = sum(ps.filter(x => x !== null), x => x), libres = ps.filter(x => x === null).length;
+    if (ps.some(x => x !== null && x <= 0)) return { err: 'Los porcentajes deben ser mayores que 0.' };
+    if (fijo > 100.001) return { err: `Los porcentajes suman ${pctTxt(Math.round(fijo * 10) / 10)}; no pueden pasar de 100%.` };
+    if (!libres && Math.abs(fijo - 100) > 0.001) return { err: `Los porcentajes suman ${pctTxt(Math.round(fijo * 10) / 10)}; deben sumar 100% (o deja alguno vacío).` };
+    if (libres && fijo >= 99.999) return { err: 'Ya llegaste a 100%: borra los pagos que sobran o quita un porcentaje.' };
+    const pcts = ps.map(x => x === null ? (100 - fijo) / libres : x);
+    const montos = pcts.map(x => Math.round(total * x / 100));
+    montos[n - 1] = total - sum(montos.slice(0, -1), x => x);
+    return { pcts, montos };
+  }
+
+  async function formPlan(p) {
+    const st = proyStats(p), prev = C.plan[p.id] || [], N = 6;
+    const prevPct = prev.map(q => st.base ? Math.round(num(q.monto) * 100 / st.base) : 0);
+    const exacto = prev.length && prev.every((q, i) => Math.round(st.base * prevPct[i] / 100) === num(q.monto) || i === prev.length - 1) && sum(prevPct, x => x) === 100;
+    const iguales = exacto && prevPct.every(x => Math.abs(x - 100 / prev.length) < 1);
+    const fields = [
+      { name: 'total', label: 'Total a cobrar', type: 'money', required: true, big: true, value: st.base,
+        help: st.vendido ? 'Lo vendido en este trabajo.' : 'El monto cotizado. Puedes cambiarlo.' },
+      { name: 'n', label: '¿En cuántos pagos?', type: 'seg', value: String(prev.length >= 1 && prev.length <= N ? prev.length : 2),
+        options: Array.from({ length: N }, (_, i) => [String(i + 1), String(i + 1)]) },
+    ];
+    for (let i = 1; i <= N; i++) {
+      const q = prev[i - 1];
+      fields.push({ name: 'f' + i, label: `Pago ${i}: fecha`, type: 'date', value: q?.fecha || (i === 1 ? hoy() : ''), showIf: v => +v.n >= i });
+      fields.push({ name: 'p' + i, label: `Pago ${i}: porcentaje (vacío = partes iguales)`, type: 'number', placeholder: 'Ej: 50',
+        value: q && exacto && !iguales ? String(prevPct[i - 1]) : '', showIf: v => +v.n >= i });
+    }
+    fields.push({ name: 'vista', type: 'info', compute: v => {
+      const r = repartir(v); if (r.err || !num(v.total)) return '';
+      return `<p><b>Así queda:</b></p>` + r.montos.map((m, i) => `<p>Pago ${i + 1}: <b>${clp(m)}</b> (${pctTxt(Math.round(r.pcts[i] * 10) / 10)})${v['f' + (i + 1)] ? ' · ' + fdate(v['f' + (i + 1)]) : ''}</p>`).join('');
+    } });
+    const r = await openForm({
+      title: prev.length ? 'Rehacer plan de pagos' : 'Plan de pagos', submitLabel: 'Guardar plan', fields,
+      validate: v => {
+        if (!num(v.total)) return 'Escribe el total a cobrar.';
+        for (let i = 1; i <= +v.n; i++) if (!v['f' + i]) return `Falta la fecha del pago ${i}.`;
+        return repartir(v).err;
+      },
+      onSubmit: async v => {
+        const { montos } = repartir(v);
+        for (const q of prev) await DB.remove('plan_pagos', q.id);
+        for (let i = 0; i < montos.length; i++) await DB.insert('plan_pagos', { proyecto_id: p.id, fecha: v['f' + (i + 1)], monto: montos[i], nota: null });
+      },
+    });
+    if (r) { await refresh(); toast('Plan de pagos guardado', 'ok'); }
+  }
+
+  async function formPago(q, p) {
+    const edit = !!q; const pl = planDe(p); const it = edit ? pl.items.find(x => x.q.id === q.id) : null;
+    const falta = pl ? Math.max(0, pl.base - pl.total) : proyStats(p).base;
+    const r = await openForm({
+      title: edit ? `Pago ${it.n}` : 'Agregar pago', submitLabel: 'Guardar',
+      fields: [
+        edit && it.cobrado ? { name: 'est', type: 'info', compute: () => `<p>${it.pend ? `Abonado ${clp(it.cobrado)} · falta ${clp(it.pend)}` : `Pagado (${clp(it.cobrado)})`}</p>` } : null,
+        { name: 'monto', label: 'Monto', type: 'money', required: true, big: true, value: edit ? num(q.monto) : falta || '' },
+        { name: 'fecha', label: 'Fecha en que te pagan', type: 'date', required: true, value: edit ? q.fecha : hoy() },
+        { name: 'nota', label: 'Nota (opcional)', type: 'text', value: q?.nota || '', placeholder: 'Ej: anticipo, al terminar' },
+      ],
+      validate: v => { if (!v.monto) return 'Escribe el monto.'; },
+      onSubmit: v => edit ? DB.update('plan_pagos', q.id, { monto: v.monto, fecha: v.fecha, nota: v.nota || null })
+        : DB.insert('plan_pagos', { proyecto_id: p.id, monto: v.monto, fecha: v.fecha, nota: v.nota || null }),
+      extra: edit ? [
+        it.pend > 0 ? { label: 'Cobrar', onClick: () => { setTimeout(() => cobrarPago(q.id), 260); } } : null,
+        { label: 'Eliminar', cls: 'danger', onClick: async () => {
+          if (!confirm(`¿Eliminar el pago ${it.n} del plan? (No borra ventas ni abonos.)`)) return false;
+          await DB.remove('plan_pagos', q.id); await refresh(); toast('Pago eliminado'); } },
+      ].filter(Boolean) : [],
+    });
+    if (r) { await refresh(); toast(edit ? 'Pago actualizado' : 'Pago agregado', 'ok'); }
+  }
+
+  async function cobrarPago(id) {
+    const q = (D.plan_pagos || []).find(x => x.id === id); const p = q && C.proy[q.proyecto_id]; if (!p) return;
+    const pl = planDe(p), it = pl.items.find(x => x.q.id === id);
+    if (!it || it.pend <= 0) { toast('Este pago ya está cobrado'); return; }
+    const ventas = pl.st.ventas.filter(t => saldo(t) > 0).sort((a, b) => (a.fecha + (a.created_at || '')).localeCompare(b.fecha + (b.created_at || '')));
+    const debe = sum(ventas, saldo);
+    // Sin venta registrada: se registra la venta del trabajo con este pago como abono.
+    if (!pl.st.ventas.length) {
+      const total = pl.total;
+      return nuevaTrx('venta', { proyecto_id: p.id, cliente_id: p.cliente_id || '', monto: total, descripcion: p.nombre,
+        estado: it.pend >= total ? 'pagado' : 'parcial', abono: it.pend });
+    }
+    // Ventas ya pagadas: este pago es un cobro adicional.
+    if (debe <= 0) return nuevaTrx('venta', { proyecto_id: p.id, cliente_id: p.cliente_id || '', monto: it.pend, descripcion: `${p.nombre} · pago ${it.n}`, estado: 'pagado' });
+    const r = await openForm({
+      title: `Cobrar pago ${it.n}`, submitLabel: 'Guardar cobro',
+      fields: [
+        { name: 'monto', label: `Monto (el cliente debe ${clp(debe)} en este trabajo)`, type: 'money', required: true, big: true, value: Math.min(it.pend, debe) },
+        { name: 'medio', label: 'Medio de pago', type: 'seg', options: MEDIOS, value: 'Transferencia' },
+        { name: 'fecha', label: 'Fecha', type: 'date', value: hoy(), required: true },
+        { name: 'nota', label: 'Nota (opcional)', type: 'text', value: `Pago ${it.n} del plan` },
+      ],
+      validate: v => { if (!v.monto) return 'Escribe el monto.'; if (v.monto > debe) return `El monto supera lo que debe en este trabajo (${clp(debe)}).`; },
+      onSubmit: async v => {
+        let rest = v.monto;
+        for (const t of ventas) {
+          if (rest <= 0) break;
+          const m = Math.min(rest, saldo(t));
+          await DB.insert('abonos', { transaccion_id: t.id, monto: m, fecha: v.fecha, medio: v.medio, nota: v.nota || null });
+          rest -= m;
+        }
+      },
+    });
+    if (r) { await refresh(); toast('Cobro guardado', 'ok'); }
   }
 
   // ---------- negocios
@@ -1669,6 +1902,9 @@
     row([]); row(['PAGOS A TRABAJADORES']);
     row(['Fecha', 'Trabajador', 'Monto', 'Nota']);
     for (const p of [...D.pagos_trabajador].sort((a, b) => a.fecha.localeCompare(b.fecha))) row([p.fecha, C.trab[p.trabajador_id]?.nombre || '', num(p.monto), p.nota || '']);
+    row([]); row(['PLAN DE PAGOS DE TRABAJOS']);
+    row(['Trabajo', 'Cliente', 'Pago', 'Fecha', 'Monto', 'Cobrado', 'Pendiente', 'Nota']);
+    for (const p of D.proyectos) { const pl = planDe(p); if (pl) for (const it of pl.items) row([p.nombre, nomCli(p.cliente_id), it.n, it.fecha, it.monto, it.cobrado, it.pend, it.q.nota || '']); }
     row([]); row(['MIS FINANZAS: CUENTAS']);
     row(['Cuenta', 'Tipo', 'Categoría', 'Día vencimiento', 'Monto base', 'Cuotas', 'Desde', 'Hasta']);
     for (const c of D.personal_cuentas || []) row([c.nombre, TIPOS_CTA[c.tipo], c.categoria || '', num(c.dia_vencimiento), num(c.monto_base), c.cuotas_total || '', mesDe(c.mes_inicio), c.mes_fin ? mesDe(c.mes_fin) : '']);
@@ -1745,6 +1981,10 @@
       inp.click();
     },
     plantilla: () => configPlantilla(),
+    'plan-crear': ds => formPlan(C.proy[ds.id]),
+    'plan-agregar': ds => formPago(null, C.proy[ds.id]),
+    'plan-pago': ds => { const q = (D.plan_pagos || []).find(x => x.id === ds.id); if (q) formPago(q, C.proy[q.proyecto_id]); },
+    'plan-cobrar': ds => cobrarPago(ds.id),
     espacio: () => elegirEspacio(),
     'mf-toggle': ds => mfToggle(ds.id, ds.k),
     'mf-item': ds => mfItem(ds.id, ds.k),

@@ -367,3 +367,22 @@ svg { width: 22px; height: 22px; flex: none; }
 .mf-ico { width: 44px; height: 44px; border-radius: 50%; background: var(--ink); color: var(--y); display: grid; place-items: center; }
 .mf-ico svg { width: 22px; height: 22px; }
 .month-nav b .badge { text-transform: none; vertical-align: 2px; margin-left: 4px; }
+
+/* ---------- Plan de pagos y flujo de caja (v1.7) */
+.card.plan-empty { flex-direction: column; align-items: flex-start; gap: 12px; }
+.card.plan-empty .s { margin: 0; color: var(--muted); font-size: 14px; line-height: 1.4; }
+.card.plan-sum { align-items: center; margin-bottom: 8px; }
+.card.plan-sum small { display: block; font-size: 13px; color: var(--muted); font-weight: 600; }
+.card.plan-sum b { font-size: 22px; font-weight: 800; }
+.card.plan-sum .muted { font-size: 13px; font-weight: 600; white-space: nowrap; }
+.amt-col { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.btn-sm.mini { padding: 6px 12px; font-size: 13px; background: var(--green); }
+.plan-more { display: flex; gap: 18px; flex-wrap: wrap; padding: 4px 4px 0; }
+.card.flujo-link { margin-top: 10px; border: 1.5px solid var(--line); box-shadow: none; }
+.card.flujo-link small { display: block; font-size: 13px; color: var(--muted); font-weight: 600; }
+.card.flujo-link .t { font-weight: 700; }
+.sec.flujo-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.sec.flujo-h small { font-size: 13px; font-weight: 650; text-transform: none; letter-spacing: 0; }
+.flujo-saldo { text-align: right; font-size: 14px; color: var(--muted); margin: 8px 4px 4px; }
+.flujo-saldo b { color: var(--ink); font-size: 16px; }
+.flujo-saldo b.neg { color: var(--red); }
