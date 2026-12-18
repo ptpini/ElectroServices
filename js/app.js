@@ -799,6 +799,7 @@
       <button class="card setting" data-act="exportar"><span class="ico">${I.download}</span><div class="grow"><p class="t">Exportar a Excel</p><p class="s">Ventas, gastos, abonos y asistencia (.csv)</p></div></button>
       <h2 class="sec">Cuenta</h2>
       <div class="card setting"><div class="grow"><p class="t">${esc(session?.user?.email || '')}</p><p class="s">${esc(EMPRESA)} · versión ${esc(CFG.VERSION || '1.0')}</p></div></div>
+      <button class="card setting" data-act="clave"><div class="grow"><p class="t">Cambiar contraseña</p><p class="s">Elige una contraseña nueva para entrar a la app</p></div>${I.chev}</button>
       ${DB.demo ? '<button class="btn-ghost full" data-act="demo-reset">Reiniciar datos de prueba</button>' : ''}
       <button class="btn-ghost full danger" data-act="logout">Cerrar sesión</button>`;
     return shell({ title: 'Ajustes', back: '#/', body });
@@ -1512,6 +1513,23 @@
     if (r) { await refresh(); toast('Abono guardado', 'ok'); }
   }
 
+  // ---------- cuenta
+  async function formClave() {
+    const r = await openForm({
+      title: 'Cambiar contraseña', submitLabel: 'Guardar contraseña',
+      fields: [
+        { name: 'nueva', label: 'Contraseña nueva', type: 'password', required: true, help: 'Mínimo 8 caracteres.' },
+        { name: 'repetir', label: 'Repite la contraseña nueva', type: 'password', required: true },
+      ],
+      validate: v => {
+        if ((v.nueva || '').length < 8) return 'La contraseña debe tener al menos 8 caracteres.';
+        if (v.nueva !== v.repetir) return 'Las contraseñas no coinciden.';
+      },
+      onSubmit: v => DB.changePassword(v.nueva),
+    });
+    if (r) toast(DB.demo ? 'En modo demo no se cambia la contraseña' : 'Contraseña cambiada', 'ok');
+  }
+
   // ---------- plan de pagos
   const pctNum = x => { const n = parseFloat(String(x || '').replace(',', '.')); return isFinite(n) ? n : null; };
   function repartir(v) {
@@ -2012,6 +2030,7 @@
       if (r) { await refresh(); toast('Saldo actualizado', 'ok'); }
     },
     exportar: () => exportar(),
+    clave: () => formClave(),
     logout: async () => { if (!confirm('¿Cerrar sesión?')) return; await DB.signOut(); session = null; D = null; loadError = null; location.hash = '#/'; render(); },
     'demo-reset': async () => { if (!confirm('¿Volver a los datos de prueba iniciales?')) return; DB.resetDemo(); await refresh(); toast('Datos de prueba reiniciados'); },
     retry: async () => { loadError = null; render(); await safeLoad(); },

@@ -129,6 +129,17 @@ window.DB = (() => {
 
   async function signOut() { if (!demo) await sb.auth.signOut(); }
 
+  async function changePassword(password) {
+    if (demo) return;
+    const { error } = await sb.auth.updateUser({ password });
+    if (error) {
+      const m = String(error.message || '');
+      if (/different from the old/i.test(m)) throw new Error('La contraseña nueva debe ser distinta a la actual.');
+      if (/at least|short|weak/i.test(m)) throw new Error('La contraseña es muy corta o muy simple.');
+      throw new Error('No se pudo cambiar la contraseña. Revisa tu conexión e inténtalo de nuevo.');
+    }
+  }
+
   async function loadTable(t) {
     const out = [];
     const page = 1000;
@@ -219,5 +230,5 @@ window.DB = (() => {
     if (error) console.warn('No se pudo borrar el PDF anterior', error);
   }
 
-  return { demo, init, session, onAuth, signIn, signOut, loadAll, insert, update, remove, setAjuste, resetDemo, uploadPropuesta, removeArchivo };
+  return { demo, init, session, onAuth, signIn, signOut, changePassword, loadAll, insert, update, remove, setAjuste, resetDemo, uploadPropuesta, removeArchivo };
 })();
